@@ -109,7 +109,9 @@ Not taken from the spec: click-to-capture for positions (Enter still saves), tol
 - **More** (Record and Edit tab), with these actions:
   - **Find image**: capture a button or icon once. The action waits for it (or checks once), can move to it
     or click it, and stores its center in `{foundX}` / `{foundY}`. You can limit the search to a zone (faster)
-    and set a tolerance for smoothed text.
+    and set a tolerance for smoothed text. By default 90 % of the pixels must match, compared softly at the edges,
+    so a picture that a web page draws a fraction of a pixel off (after scrolling, for example) is still found;
+    100 % needs every pixel exactly. **Any size** also finds it a little smaller or bigger (browser zoom).
   - **Type text**: types any characters, whatever the keyboard layout. A new line presses Enter. It can pause
     between characters.
   - **Set variable**: set, add, subtract, copy from the clipboard or put on the clipboard. Write `{name}`

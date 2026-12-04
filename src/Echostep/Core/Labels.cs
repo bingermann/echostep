@@ -147,6 +147,9 @@ public static class MacroValidator
                 case FindImageAction fi when fi.Tolerance is < 0 or > 255:
                     Add(i, "Find image: tolerance must be 0–255.");
                     break;
+                case FindImageAction fi when fi.MatchPercent is < 50 or > 100:
+                    Add(i, "Find image: match must be 50–100 %.");
+                    break;
                 case SetVariableAction sv when !Variables.IsValidName(sv.Name) && sv.Operation != VariableOperation.ToClipboard:
                     Add(i, $"Set variable: \"{sv.Name}\" is not a variable name (letters, digits and _, not starting with a digit).");
                     break;

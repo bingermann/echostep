@@ -250,6 +250,12 @@ internal sealed partial class ActionEditDialog
         var tol = FieldGrid.NewInt(fi.Tolerance, 0, 255, 56);
         _grid.Row("Search", where, new Label { Text = "Tolerance", AutoSize = true, ForeColor = Theme.Muted }, tol);
         _tips.SetToolTip(tol, "How much each color channel may differ (0–255). 0 needs an exact match; 20–40 copes with smoothed text and slight color changes.");
+        var match = FieldGrid.NewInt(fi.MatchPercent, 50, 100, 56);
+        var anySize = new CheckBox { Text = "Any size (browser zoom)", AutoSize = true, Checked = fi.AnySize };
+        _grid.Row("Match", match, new Label { Text = "% of pixels", AutoSize = true, ForeColor = Theme.Muted }, anySize);
+        _tips.SetToolTip(match, "How much of the picture must match (50–100). Below 100, edges are compared softly, so a picture that a web " +
+                                "page draws a fraction of a pixel off is still found. 90 suits most pages; 100 needs every pixel exactly.");
+        _tips.SetToolTip(anySize, "Also look for the picture a little smaller or bigger (80–125 %), for example after zooming a web page.");
         var zx = FieldGrid.NewInt(fi.X, -100_000, 100_000, 64);
         var zy = FieldGrid.NewInt(fi.Y, -100_000, 100_000, 64);
         var zw = FieldGrid.NewInt(fi.Width, 0, 100_000, 64);
@@ -300,15 +306,17 @@ internal sealed partial class ActionEditDialog
             var sw = Stopwatch.StartNew();
             var zone = where.SelectedIndex == 1 && zw.Value > 0 && zh.Value > 0;
             var frame = zone ? Native.Capture(zx.Value, zy.Value, zw.Value, zh.Value) : Native.Capture(0, 0, 0, 0);
-            var at = frame is null ? null : ImageSearch.Find(frame, p!, tol.Value);
+            var at = frame is null ? null : ImageSearch.Find(frame, p!, tol.Value, match.Value, anySize.Checked);
             sw.Stop();
             restore();
             if (at is { } found)
             {
-                result.Text = $"Found at {found.X}, {found.Y} ({sw.ElapsedMilliseconds} ms).";
-                ZoneFlash.Show(new Rectangle(found.X, found.Y, p!.Width, p.Height));
+                result.Text = $"Found at {found.X}, {found.Y}" + (found.Width != p!.Width ? $", {found.Width} × {found.Height}" : "") +
+                              $" ({sw.ElapsedMilliseconds} ms).";
+                ZoneFlash.Show(new Rectangle(found.X, found.Y, found.Width, found.Height));
             }
-            else result.Text = frame is null ? "Could not read the screen." : $"Not found right now ({sw.ElapsedMilliseconds} ms). Try more tolerance?";
+            else result.Text = frame is null ? "Could not read the screen."
+                : $"Not found right now ({sw.ElapsedMilliseconds} ms). Try a lower Match %, more tolerance or Any size.";
         };
 
         void Sync()
@@ -326,12 +334,15 @@ internal sealed partial class ActionEditDialog
         _validators.Add(() => where.SelectedIndex == 1 && (zw.Value <= 0 || zh.Value <= 0)
             ? "Define the zone to search (its width and height must be more than 0), or choose Entire screen." : null);
         _validators.Add(() => tol.Value is < 0 or > 255 ? "Tolerance must be 0–255." : null);
+        _validators.Add(() => match.Value is < 50 or > 100 ? "Match must be 50–100 %." : null);
         _apply.Add(() =>
         {
             fi.Image = image;
             var z = where.SelectedIndex == 1;
             fi.X = z ? zx.Value : 0; fi.Y = z ? zy.Value : 0; fi.Width = z ? zw.Value : 0; fi.Height = z ? zh.Value : 0;
             fi.Tolerance = tol.Value;
+            fi.MatchPercent = match.Value;
+            fi.AnySize = anySize.Checked;
             fi.Mouse = (ChangeMouseAction)mouse.SelectedIndex;
             fi.Anchor = (ChangeAnchor)anchor.SelectedIndex;
             fi.Then = Branch(then);

@@ -607,12 +607,13 @@ public sealed class Player
         while (true)
         {
             var frame = fi.EntireScreen ? _screen.Capture(0, 0, 0, 0) : _screen.Capture(fi.X, fi.Y, fi.Width, fi.Height);
-            if (frame is not null && ImageSearch.Find(frame, pattern!, fi.Tolerance) is { } at)
+            if (frame is not null && ImageSearch.Find(frame, pattern!, fi.Tolerance, fi.MatchPercent, fi.AnySize) is { } at)
             {
-                var box = (at.X, at.Y, pattern!.Width, pattern.Height);
-                _vars["foundX"] = (at.X + pattern.Width / 2).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                _vars["foundY"] = (at.Y + pattern.Height / 2).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                _log?.Invoke($"Row {pc + 1}: image found at {at.X}, {at.Y}.");
+                var box = (at.X, at.Y, at.Width, at.Height);
+                _vars["foundX"] = (at.X + at.Width / 2).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                _vars["foundY"] = (at.Y + at.Height / 2).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                _log?.Invoke($"Row {pc + 1}: image found at {at.X}, {at.Y}" +
+                             (at.Width != pattern!.Width ? $" ({at.Width} × {at.Height}, resized)." : "."));
                 MouseOnBox(fi.Mouse, fi.Anchor, box, ct);
                 if (fi.Mouse != ChangeMouseAction.None) _previousPoint = _input.Position;
                 return JumpOrNext(fi.Then, pc);

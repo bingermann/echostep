@@ -1132,6 +1132,71 @@ Test("New rows join the group they are inserted into; Remove from group splits c
     Check(a[3].Group != "g1" && a[3].GroupColor == "#263F66", "lower part: new id, same color");
 });
 
+// A "LIVE"-style badge: red with white strokes whose edges are smoothed, like text on a web page.
+static int[] Badge(int w, int h, double shiftX, double shiftY)
+{
+    var px = new int[w * h];
+    double Ink(double x, double y)
+    {
+        // White strokes: three vertical bars and one horizontal bar, in badge coordinates.
+        bool In(double xx, double yy) =>
+            yy is >= 3 and < 13 && (xx is >= 4 and < 6.5 || xx is >= 12 and < 14.5 || xx is >= 22 and < 24.5) ||
+            yy is >= 11 and < 13 && xx is >= 4 and < 10;
+        var hits = 0;
+        for (var sy = 0; sy < 4; sy++)
+        for (var sx = 0; sx < 4; sx++)
+            if (In(x - shiftX + (sx + 0.5) / 4, y - shiftY + (sy + 0.5) / 4)) hits++;
+        return hits / 16.0;
+    }
+    for (var y = 0; y < h; y++)
+    for (var x = 0; x < w; x++)
+    {
+        var t = Ink(x, y);
+        int r = (int)Math.Round(235 + (255 - 235) * t), g = (int)Math.Round(4 + 251 * t), b = (int)Math.Round(251 * t);
+        px[y * w + x] = (r << 16) | (g << 8) | b;
+    }
+    return px;
+}
+
+static ScreenImage Page(int w, int h, int bx, int by, int[] badge, int bw, int bh)
+{
+    var px = new int[w * h];
+    for (var i = 0; i < px.Length; i++) px[i] = 0x0E0E10;
+    for (var y = 0; y < bh; y++) Array.Copy(badge, y * bw, px, (by + y) * w + bx, bw);
+    return new ScreenImage(0, 0, w, h, px);
+}
+
+Test("Find image copes with a picture drawn half a pixel off (web pages)", () =>
+{
+    var needle = new ImagePattern(30, 16, Badge(30, 16, 0, 0));
+    var shifted = Badge(30, 16, 0.5, 0.5);
+    var page = Page(220, 120, 60, 40, shifted, 30, 16);
+    Eq(null, ImageSearch.Find(page, needle, 100), "every-pixel match fails, as it did for the LIVE badge");
+    var found = ImageSearch.Find(page, needle, 100, FindImageAction.DefaultMatchPercent, anySize: false);
+    Check(found is { } f && Math.Abs(f.X - 60) <= 1 && Math.Abs(f.Y - 40) <= 1 && f.Width == 30, $"forgiving match finds it: {found}");
+    Eq(null, ImageSearch.Find(page, needle, 100, 100, anySize: false), "100 % is still exact");
+
+    // A plain red box (the badge without its text) must not count as the badge.
+    var plain = Enumerable.Repeat(0xEB0400, 30 * 16).ToArray();
+    Eq(null, ImageSearch.Find(Page(220, 120, 60, 40, plain, 30, 16), needle, 100, 90, anySize: false), "no text, no match");
+});
+
+Test("Find image Any size finds a zoomed picture and reports its size", () =>
+{
+    var needle = new ImagePattern(30, 16, Badge(30, 16, 0, 0));
+    var zoomed = ImageSearch.Resize(needle, 1.25)!;
+    var page = Page(240, 140, 70, 50, zoomed.Pixels, zoomed.Width, zoomed.Height);
+    Eq(null, ImageSearch.Find(page, needle, 60, 90, anySize: false), "not found at the captured size");
+    var found = ImageSearch.Find(page, needle, 60, 90, anySize: true);
+    Check(found is { Width: > 30 } f && Math.Abs(f.X - 70) <= 1 && Math.Abs(f.Y - 50) <= 1, $"found bigger: {found}");
+
+    var json = MacroFile.Serialize([new FindImageAction { Image = needle.Encode(), AnySize = true, MatchPercent = 80 }]);
+    var back = (FindImageAction)MacroFile.Parse(json)[0];
+    Check(back.AnySize && back.MatchPercent == 80, "settings saved: " + json[..Math.Min(200, json.Length)]);
+    Eq(FindImageAction.DefaultMatchPercent, ((FindImageAction)MacroFile.Parse("""{"format":"Echostep","version":2,"actions":[{"type":"findImage","image":"x"}]}""")[0]).MatchPercent,
+        "older files get the forgiving default");
+});
+
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? $"All {passed} checks passed." : $"{failures} FAILED, {passed} passed.");
 return failures == 0 ? 0 : 1;

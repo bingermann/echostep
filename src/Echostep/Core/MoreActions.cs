@@ -138,6 +138,149 @@ public static class ImageSearch
         return true;
     }
 
+    /// <summary>
+    /// Forgiving search, for pictures on web pages and in apps that are not drawn at exactly the same spot every time.
+    /// Text and icon edges are smoothed, so when a page draws the picture half a pixel off (after scrolling, at another
+    /// display scale…) many edge pixels change a lot. This compares lightly blurred copies of both images and needs
+    /// only <paramref name="matchPercent"/> of the pixels to agree. With <paramref name="anySize"/> it also tries the
+    /// picture a little smaller and bigger (browser zoom). Returns where it was found and how big it was there.
+    /// </summary>
+    public static (int X, int Y, int Width, int Height)? Find(ScreenImage hay, ImagePattern needle, int tolerance, int matchPercent, bool anySize)
+    {
+        matchPercent = Math.Clamp(matchPercent, 50, 100);
+        if (matchPercent >= 100 && !anySize)
+            return Find(hay, needle, tolerance) is { } exact ? (exact.X, exact.Y, needle.Width, needle.Height) : null;
+        var smooth = matchPercent < 100;
+        int[]? blurred = null;
+        foreach (var scale in anySize ? new[] { 1.0, 0.9, 1.1, 0.8, 1.25 } : [1.0])
+        {
+            var n = scale == 1.0 ? needle : Resize(needle, scale);
+            if (n is null || n.Width > hay.Width || n.Height > hay.Height) continue;
+            // Tiny pictures (under 3 px across) have no inside to smooth: they are compared pixel for pixel.
+            var smoothThis = smooth && n.Width >= 3 && n.Height >= 3;
+            var haystack = smoothThis ? blurred ??= Blur(hay.Pixels, hay.Width, hay.Height) : hay.Pixels;
+            var pattern = smoothThis ? Blur(n.Pixels, n.Width, n.Height) : n.Pixels;
+            if (FindLoose(haystack, hay.Width, hay.Height, pattern, n.Width, n.Height, tolerance, matchPercent,
+                    inset: smoothThis ? 1 : 0) is { } at)
+                return (hay.X + at.X, hay.Y + at.Y, n.Width, n.Height);
+        }
+        return null;
+    }
+
+    /// <param name="inset">
+    /// Pixels left out at the picture's edge. After smoothing, the picture's own border was blurred with itself while
+    /// the screen's was blurred with whatever surrounds it, so the outermost ring is not compared.
+    /// </param>
+    private static (int X, int Y)? FindLoose(int[] h, int hw, int hh, int[] n, int nw, int nh, int tol, int matchPercent, int inset)
+    {
+        // Compare the most telling pixels first (the picture's main color and what stands out from it, e.g. a button's
+        // background and its letters): a wrong spot then fails within a few pixels instead of hundreds.
+        var order = DistinctiveFirst(n, nw, nh, inset);
+        var total = order.Length;
+        if (total == 0) return null;
+        var allowed = total - (int)Math.Ceiling(total * matchPercent / 100.0);
+        // Quick check on the first 8 of those: most must agree before the full compare.
+        var probes = Math.Min(8, total);
+        var needProbes = probes - Math.Min(probes / 3, allowed);
+        var hayOffset = new int[total];
+        for (var k = 0; k < total; k++) hayOffset[k] = order[k] / nw * hw + order[k] % nw;
+        var want = new int[total];
+        for (var k = 0; k < total; k++) want[k] = n[order[k]];
+        for (var y = 0; y <= hh - nh; y++)
+        for (var x = 0; x <= hw - nw; x++)
+        {
+            var origin = y * hw + x;
+            var ok = 0;
+            for (var p = 0; p < probes; p++)
+                if (Close(h[origin + hayOffset[p]], want[p], tol)) ok++;
+            if (ok < needProbes) continue;
+            var misses = probes - ok;
+            for (var p = probes; p < total && misses <= allowed; p++)
+                if (!Close(h[origin + hayOffset[p]], want[p], tol)) misses++;
+            if (misses <= allowed) return (x, y);
+        }
+        return null;
+    }
+
+    /// <summary>Indexes of the pixels to compare (inside the inset), in the order that rejects wrong spots fastest.</summary>
+    private static int[] DistinctiveFirst(int[] px, int w, int h, int inset)
+    {
+        var inside = new List<int>();
+        for (var y = inset; y < h - inset; y++)
+        for (var x = inset; x < w - inset; x++)
+            inside.Add(y * w + x);
+        if (inside.Count == 0) return [];
+        // Main color: the most common one, with colors grouped in steps of 16.
+        var main = inside.GroupBy(i => px[i] & 0xF0F0F0).OrderByDescending(g => g.Count()).First().Key | 0x080808;
+        int Distance(int c) => Math.Max(Math.Abs(((c >> 16) & 255) - ((main >> 16) & 255)),
+            Math.Max(Math.Abs(((c >> 8) & 255) - ((main >> 8) & 255)), Math.Abs((c & 255) - (main & 255))));
+        var sorted = inside.OrderByDescending(i => Distance(px[i])).ThenBy(i => i).ToArray();
+        // Alternate between the most unlike and the most like the main color, so both kinds are checked early:
+        // whichever of the two is rare on the screen (white letters on a dark page, or a dark page around a white
+        // icon) rejects wrong spots quickly.
+        var order = new int[sorted.Length];
+        int front = 0, back = sorted.Length - 1;
+        for (var k = 0; k < order.Length; k++) order[k] = k % 2 == 0 ? sorted[front++] : sorted[back--];
+        return order;
+    }
+
+    /// <summary>3 × 3 box blur (edges repeated), per color channel.</summary>
+    internal static int[] Blur(int[] px, int w, int h)
+    {
+        var tmp = new int[px.Length * 3];
+        // Horizontal pass into separate R, G, B sums.
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            int r = 0, g = 0, b = 0;
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                var c = px[y * w + Math.Clamp(x + dx, 0, w - 1)];
+                r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255;
+            }
+            var i = (y * w + x) * 3;
+            tmp[i] = r; tmp[i + 1] = g; tmp[i + 2] = b;
+        }
+        var result = new int[px.Length];
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            int r = 0, g = 0, b = 0;
+            for (var dy = -1; dy <= 1; dy++)
+            {
+                var i = (Math.Clamp(y + dy, 0, h - 1) * w + x) * 3;
+                r += tmp[i]; g += tmp[i + 1]; b += tmp[i + 2];
+            }
+            result[y * w + x] = ((r + 4) / 9 << 16) | ((g + 4) / 9 << 8) | ((b + 4) / 9);
+        }
+        return result;
+    }
+
+    /// <summary>The pattern scaled by <paramref name="scale"/> (bilinear); null when that would be too small to be useful.</summary>
+    internal static ImagePattern? Resize(ImagePattern p, double scale)
+    {
+        int w = (int)Math.Round(p.Width * scale), h = (int)Math.Round(p.Height * scale);
+        if (w < 4 || h < 4) return null;
+        var px = new int[w * h];
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            var sx = Math.Clamp((x + 0.5) / scale - 0.5, 0, p.Width - 1);
+            var sy = Math.Clamp((y + 0.5) / scale - 0.5, 0, p.Height - 1);
+            int x0 = (int)sx, y0 = (int)sy, x1 = Math.Min(x0 + 1, p.Width - 1), y1 = Math.Min(y0 + 1, p.Height - 1);
+            double fx = sx - x0, fy = sy - y0;
+            int Channel(int shift)
+            {
+                double C(int xx, int yy) => (p.Pixels[yy * p.Width + xx] >> shift) & 255;
+                var top = C(x0, y0) * (1 - fx) + C(x1, y0) * fx;
+                var bottom = C(x0, y1) * (1 - fx) + C(x1, y1) * fx;
+                return (int)Math.Round(top * (1 - fy) + bottom * fy);
+            }
+            px[y * w + x] = (Channel(16) << 16) | (Channel(8) << 8) | Channel(0);
+        }
+        return new ImagePattern(w, h, px);
+    }
+
     private static bool Close(int a, int b, int tol)
     {
         if (a == b) return true;
@@ -166,6 +309,19 @@ public sealed class FindImageAction : MacroAction
     /// <summary>How far each color channel may differ (0–255). A little helps with anti-aliased text.</summary>
     public int Tolerance { get; set; } = 24;
 
+    /// <summary>
+    /// Share of the pixels that must match (50–100). Below 100 the comparison is also smoothed, so a picture drawn a
+    /// fraction of a pixel off (text and icon edges on web pages) is still found. 100 needs every pixel exactly.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int MatchPercent { get; set; } = DefaultMatchPercent;
+
+    public const int DefaultMatchPercent = 90;
+
+    /// <summary>Also look for the picture a little smaller and bigger (80–125 %), e.g. after a browser zoom change.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnySize { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public ChangeMouseAction Mouse { get; set; } = ChangeMouseAction.None;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public ChangeAnchor Anchor { get; set; }
 
@@ -190,6 +346,8 @@ public sealed class FindImageAction : MacroAction
     public override string Parameters =>
         (ImageSize is { } s ? $"{s.W} × {s.H} image" : "(no image)") +
         (EntireScreen ? " on screen" : $" in zone {X}, {Y}, {Width} × {Height}") +
+        (MatchPercent >= 100 ? ", exact" : MatchPercent != DefaultMatchPercent ? $", {MatchPercent}% match" : "") +
+        (AnySize ? ", any size" : "") +
         (Mouse == ChangeMouseAction.None ? "" : $", {MouseText(Mouse)}") +
         (Once ? $", check once, else → {Show(OnTimeout)}" : TimeoutText(TimeoutMs, OnTimeout)) + ThenText(Then);
 
